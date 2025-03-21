@@ -1,0 +1,8 @@
+models/
+tes_faces/
+web_app_v2/
+faces_clustering/
+faces/
+env/
+.temp/
+__pycache__/
