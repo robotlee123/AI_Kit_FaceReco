@@ -2,6 +2,8 @@ import numpy as np
 import hdbscan
 import pickle
 from sklearn.preprocessing import StandardScaler
+import matplotlib.patches as mpatches
+from sklearn.decomposition import PCA
 import matplotlib
 matplotlib.use("Agg")  # Use a non-GUI backend
 import matplotlib.pyplot as plt
@@ -15,8 +17,13 @@ plot_kwds = {'alpha' : 0.5, 's' : 80, 'linewidths':0}
 
 scaler=StandardScaler()
 
+red_=True # wether to reduce the dimensionality of the data or not
+
 # reducer = umap.UMAP(n_neighbors=20, min_dist=0.2, n_components=128, metric='euclidean')
-reducer = umap.UMAP(n_neighbors=20, min_dist=0.05, n_components=32, metric='euclidean')
+# reducer = umap.UMAP(n_neighbors=20, min_dist=0.05, n_components=32, metric='euclidean')
+# reducer = umap.UMAP(n_neighbors=20, min_dist=0.1, n_components=24, metric='cosine')
+# reducer = umap.UMAP(n_neighbors=20, min_dist=0.7, n_components=90, metric='cosine')
+reducer = PCA(n_components=128)
 
 # Function to train HDBSCAN
 def scale_encodings_and_reduce():
@@ -33,15 +40,20 @@ def scale_encodings_and_reduce():
     scaled_encodings=scaler.fit_transform(encodings)
     reduced_encodings = reducer.fit_transform(scaled_encodings)
     
-    return reduced_encodings, labels
+
+    if red_:
+        return reduced_encodings, labels
+    elif not red_:
+        return scaled_encodings, labels
 
 #training cluster
 # min_cluster_size=10, works
 # min_cluster_size=20, min_samples=1, works 
 # min_cluster_size=12, min_samples=1, works
 # hdbscan.HDBSCAN(min_cluster_size=12, min_samples=20, prediction_data=True, metric='euclidean').fit(encodings)
+# model = hdbscan.HDBSCAN(min_cluster_size=22, min_samples=2, prediction_data=True, metric='euclidean').fit(encodings)
 def train_hdbscan(encodings, labels, plot=True, pkl_save=False):
-    model = hdbscan.HDBSCAN(min_cluster_size=20, min_samples=5, prediction_data=True, metric='euclidean').fit(encodings)
+    model = hdbscan.HDBSCAN(min_cluster_size=22, min_samples=2, prediction_data=True, metric='l2').fit(encodings)
     labelIDs = np.unique(model.labels_)
     c=0
     for i in model.labels_:
@@ -57,9 +69,7 @@ def train_hdbscan(encodings, labels, plot=True, pkl_save=False):
         label = model.labels_[idx]
         if label != -1:  # Ignore noise
             cluster_to_name[label] = name  # Direct mapping of cluster ID to name
-            # if label not in cluster_to_name:
-            #     cluster_to_name[label] = []  # Store names in a list
-            # cluster_to_name[label].append(name)
+
     print("[INFO] # Cluster labels: {}".format(cluster_to_name))
     
     if plot:
@@ -79,12 +89,17 @@ def train_hdbscan(encodings, labels, plot=True, pkl_save=False):
     return model, cluster_to_name
 
 # Function to classify a new face encoding
-def classify_new_face(new_encoding, clusterer, scaled_data=[], plot=False):
+def classify_new_face(new_encoding, clusterer, scaled_data=[], plot=True):
     scaled = scaler.transform([new_encoding])
     reduced = reducer.transform(scaled) 
-    best_cluster, strengths = hdbscan.approximate_predict(clusterer, reduced)
-    threshold = 0.62
     
+    if red_:
+        data = reduced
+    elif not red_:
+        data = scaled
+
+    best_cluster, strengths = hdbscan.approximate_predict(clusterer, data)
+    # final_labels = np.where(is_outlier == -1, -1, best_cluster)
     if plot:
         # encodings = np.vstack([reduced_data, reduced])  # Append new row
         palette = sns.color_palette()
@@ -97,12 +112,13 @@ def classify_new_face(new_encoding, clusterer, scaled_data=[], plot=False):
         ax.scatter(scaled[0, 0], scaled[0, 1], scaled[0, 2],c='red', s=100, edgecolors='black', marker='x')
         ax.set_title("3D Clusters")
         plt.savefig("cluster_plot_detection.png", dpi=300)
-    if strengths >threshold :
+    threshold = 0.57
+    if strengths >threshold:
         return best_cluster, strengths
-    elif strengths <threshold :
+    elif strengths <threshold:
         return [-1] , [0.0]
 
 if __name__ == '__main__':
     print("runningggggg..........")
     r,label = scale_encodings_and_reduce()
-    model, labelIDs = train_hdbscan(r, label, pkl_save=True)
+    model, labelIDs = train_hdbscan(r, label, pkl_save=True)    
