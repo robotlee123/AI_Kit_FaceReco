@@ -9,6 +9,8 @@ matplotlib.use("Agg")  # Use a non-GUI backend
 import matplotlib.pyplot as plt
 import seaborn as sns
 import umap
+from openTSNE import TSNE
+from statistics import mode
 
 sns.set_context('poster')
 sns.set_style('white')
@@ -22,8 +24,32 @@ red_=True # wether to reduce the dimensionality of the data or not
 # reducer = umap.UMAP(n_neighbors=20, min_dist=0.2, n_components=128, metric='euclidean')
 # reducer = umap.UMAP(n_neighbors=20, min_dist=0.05, n_components=32, metric='euclidean')
 # reducer = umap.UMAP(n_neighbors=20, min_dist=0.1, n_components=24, metric='cosine')
-# reducer = umap.UMAP(n_neighbors=20, min_dist=0.7, n_components=90, metric='cosine')
-reducer = PCA(n_components=128)
+reducer = umap.UMAP(n_neighbors=20, min_dist=0.7, n_components=90, metric='cosine')
+# reducer = PCA(n_components=128)
+# reducer = PCA(n_components=135)
+# reducer = TSNE(
+#     n_components = 3,
+#     perplexity=30,
+#     metric="euclidean",
+#     n_jobs=4,
+#     random_state=42,
+#     verbose=False,
+# )
+
+# Function to shift and insert a value into a list
+def shift_and_insert(arr, value):
+    arr.pop(0)
+    arr.append(value)
+    return arr
+
+def get_mode(arr):
+    # Check if the array is empty
+    if len(arr) == 0:
+        return None
+
+    # Calculate the mode    
+    mode_value = mode(arr)
+    return mode_value
 
 # Function to train HDBSCAN
 def scale_encodings_and_reduce():
@@ -40,7 +66,6 @@ def scale_encodings_and_reduce():
     scaled_encodings=scaler.fit_transform(encodings)
     reduced_encodings = reducer.fit_transform(scaled_encodings)
     
-
     if red_:
         return reduced_encodings, labels
     elif not red_:
@@ -53,6 +78,7 @@ def scale_encodings_and_reduce():
 # hdbscan.HDBSCAN(min_cluster_size=12, min_samples=20, prediction_data=True, metric='euclidean').fit(encodings)
 # model = hdbscan.HDBSCAN(min_cluster_size=22, min_samples=2, prediction_data=True, metric='euclidean').fit(encodings)
 def train_hdbscan(encodings, labels, plot=True, pkl_save=False):
+    print(encodings)
     model = hdbscan.HDBSCAN(min_cluster_size=22, min_samples=2, prediction_data=True, metric='l2').fit(encodings)
     labelIDs = np.unique(model.labels_)
     c=0
@@ -89,7 +115,7 @@ def train_hdbscan(encodings, labels, plot=True, pkl_save=False):
     return model, cluster_to_name
 
 # Function to classify a new face encoding
-def classify_new_face(new_encoding, clusterer, scaled_data=[], plot=True):
+def classify_new_face(new_encoding, clusterer, scaled_data=[], plot=False):
     scaled = scaler.transform([new_encoding])
     reduced = reducer.transform(scaled) 
     
@@ -109,7 +135,7 @@ def classify_new_face(new_encoding, clusterer, scaled_data=[], plot=True):
         fig = plt.figure(figsize=(8, 6))
         ax = fig.add_subplot(111, projection='3d')
         ax.scatter(scaled_data[:, 0], scaled_data[:, 1], scaled_data[:, 2], c=cluster_colors, **plot_kwds)
-        ax.scatter(scaled[0, 0], scaled[0, 1], scaled[0, 2],c='red', s=100, edgecolors='black', marker='x')
+        ax.scatter(reduced[0, 0], reduced[0, 1], reduced[0, 2],c='red', s=100, edgecolors='black', marker='x')
         ax.set_title("3D Clusters")
         plt.savefig("cluster_plot_detection.png", dpi=300)
     threshold = 0.57

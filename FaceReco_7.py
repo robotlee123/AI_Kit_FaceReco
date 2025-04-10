@@ -27,6 +27,9 @@ import threading
 import clustering_HDBSCAN as clustering
 import pandas as pd
 from openpyxl import load_workbook
+import os
+os.system('cls' if os.name == 'nt' else 'clear')
+
 # Configure logging for better output control
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
@@ -358,6 +361,11 @@ if __name__ == '__main__':
     p = []
     p.append(threading.Thread(target=firebase_upload, args=(Global,)))
     p[0].start()
+    window_length = 20
+
+    list_of_name = []
+    for x in range(window_length):
+        list_of_name.append("Unknown")
 
     logging.info(f"Start inference loop")
     try:
@@ -382,6 +390,11 @@ if __name__ == '__main__':
                             print('-/-/' *20)
                             print(f"ClusterProbability, classID: {round(str_[0],4), Cluster_identity}")
                             
+                            # Filtering for outlier
+                            clustering.shift_and_insert(list_of_name, Cluster_identity)
+                            mode = clustering.get_mode(list_of_name)
+                            print(f"filtered identity: {mode}")
+
                             #Distance based identification
                             Reco_identity, Reco_score = identify_faces([embedding], tbl, field_name, metric_type, top_k)
                             if Reco_identity == ['Unknown']:

@@ -1,10 +1,10 @@
-'''clustering with Firebase integration and multiprocessing'''
+'''facerecognition + clustering with Firebase integration and multiprocessing'''
 import degirum as dg
 import degirum_tools
 
 import cv2
 from picamera2 import Picamera2
-
+from libcamera import Transform
 import numpy as np
 
 import lancedb
@@ -24,17 +24,179 @@ from time import sleep
 from multiprocessing import Manager
 import threading
 
-import clustering_HDBSCAN as clustering
+import ssl_classifier as classifier
+import pandas as pd
+from openpyxl import load_workbook
+import os
+os.system('cls' if os.name == 'nt' else 'clear')
 
 # Configure logging for better output control
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
+data_list = []
+
+# Function to match detected faces with faces in database
+def identify_faces(
+    embeddings: List[np.ndarray],  # List of NumPy arrays representing face embeddings
+    tbl: Any,                      # The database or table object supporting the search method
+    field_name: str,               # Name of the vector column in the database
+    metric_type: str,              # Metric type for distance calculation (e.g., "cosine", "euclidean")
+    top_k: int,                    # Number of top results to fetch from the database
+    threshold: float = 0.62        # Distance threshold for assigning labels
+) -> List[str]:
+    """
+    Identifies faces by searching for the nearest embeddings in the database and assigning labels.
+
+    Args:
+        embeddings (List[np.ndarray]): List of NumPy arrays representing face embeddings.
+        tbl (Any): Database or table object supporting search functionality.
+        field_name (str): Name of the vector column to search against.
+        metric_type (str): Distance metric to use (e.g., "cosine", "euclidean").
+        top_k (int): Number of top results to retrieve.
+        threshold (float, optional): Minimum similarity score for assigning a known label. Defaults to 0.3.
+
+    Returns:
+        List[str]: List of labels for the provided embeddings. Returns "Unknown" for embeddings below the threshold.
+    """
+    identities = []  # List to store the assigned labels
+    similarity_scores = []  # List to store the similarity scores
+
+    for embedding in embeddings:
+        # Perform database search
+        search_result = (
+            tbl.search(
+                embedding,
+                vector_column_name=field_name
+            )
+            .metric(metric_type)
+            .limit(top_k)
+            .to_list()
+        )
+
+        # Check if search_result has any entries
+        if not search_result:
+            identities.append("Unknown")
+            continue
+
+        # Calculate the similarity score
+        similarity_score = round(1 - search_result[0]["_distance"], 6)
+
+        # Assign a label based on the similarity threshold
+        identity = search_result[0]["entity_name"] if similarity_score >= threshold else "Unknown"
+
+        # Append the label to the results list
+        identities.append(identity)
+        similarity_scores.append(similarity_score)
+    return identities, similarity_scores
+# Class to convert face detection results to database records
+class FaceRecognitionSchema(LanceModel):
+    id: str  # Unique identifier for each entry
+    vector: Vector(512)  # Face embeddings, fixed size of 512
+    entity_name: str  # Name of the entity
+
+    @classmethod
+    def prepare_face_records(cls, face_embeddings: List[Dict], entity_name: str) -> List['FaceRecognitionSchema']:
+        """
+        Converts a list of face detection results to a list of FaceRecognitionSchema instances.
+
+        Args:
+            face_embeddings (List[Dict]): List of face embeddings.
+            entity_name (str): Name of the entity.
+
+        Returns:
+            List[FaceRecognitionSchema]: List of formatted instances.
+        """
+        if not face_embeddings:
+            return []
+
+        formatted_records = []
+        for embedding in face_embeddings:
+            formatted_records.append(
+                cls(
+                    id=str(uuid.uuid4()),  # Generate a unique ID
+                    vector=np.array(embedding, dtype=np.float32),  # Convert embedding to float32 numpy array
+                    entity_name=entity_name
+                )
+            )
+        return formatted_records
+# Function to populate database
+def populate_database_from_images(
+    input_path: str,
+    face_det_model: Any,
+    face_rec_model: Any,
+    tbl: Any  # LanceDB table object
+) -> None:
+    """
+    Iterates over images in a directory, detects faces, generates embeddings,
+    and populates the database with face records.
+
+    Args:
+        input_path (str): Path to the directory containing image files.
+        face_det_model (Any): Face detection and keypoints model.
+        face_rec_model (Any): Face re-identification model.
+        tbl (Any): LanceDB table object.
+    """
+    path = Path(input_path)
+    num_entities = 0  # Counter for the number of entities added to the database
+
+    # Find all image files in the directory and subdirectories
+    image_files = [str(file) for file in path.rglob("*") if file.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    identities = [file.stem.split("_")[0] for file in path.rglob("*") if file.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    print(image_files, identities)
+    if not image_files:
+        logging.warning(f"No image files found in {input_path}.")
+        return
+
+    for identity, detected_faces in zip(identities, face_det_model.predict_batch(image_files)):
+        try:
+            print(identity, detected_faces.info)
+            # Count number of detected faces
+            num_faces = len(detected_faces.results)
+
+            # Skip images with more than one face
+            if num_faces > 1:
+                logging.warning(f"Skipped {detected_faces.info} as it contains more than one face ({num_faces} faces detected).")
+                continue
+            elif num_faces == 0:
+                logging.warning(f"Skipped {detected_faces.info} as no faces were detected.")
+                continue
+
+            # Process the single detected face
+            result = detected_faces.results[0]
+
+            # Generate face embedding
+            aligned_img, _ = align_and_crop(detected_faces.image, [landmark["landmark"] for landmark in result["landmarks"]])
+            face_embedding = face_rec_model(aligned_img).results[0]["data"][0]
+            
+            # Prepare records for the database
+            records = FaceRecognitionSchema.prepare_face_records([face_embedding], identity)
+
+            # Add records to the database if valid
+            if records:
+                tbl.add(data=records)
+                num_entities += len(records)
+            else:
+                logging.warning(f"No valid records generated for {detected_faces.info}.")
+
+        except Exception as e:
+            logging.error(f"Error processing {identity}: {e}", exc_info=True)
+
+    # Log summary
+    logging.info(f"Successfully added {num_entities} entities to the database table.")
+    total_entities = tbl.count_rows()
+    logging.info(f"The table now contains {total_entities} entities.")
 # Define a frame generator: a function that yields frames from the Picamera2
 def frame_generator():
     picam2 = Picamera2()
 
     # Configure the camera (optional: set the resolution or other settings)
-    picam2.configure(picam2.create_preview_configuration({'format': 'RGB888', "size": (640, 480)}))
+    
+    
+    config = picam2.create_video_configuration(
+        main={'format': 'RGB888',"size":(640,480)}, 
+        transform=Transform(hflip = True, vflip = False)
+        )
+    picam2.configure(config)
 
     # Start the camera
     picam2.start()
@@ -98,45 +260,6 @@ def align_and_crop(img, landmarks, image_size=112):
     aligned_img = cv2.warpAffine(img, M, (image_size, image_size), borderValue=0.0)
 
     return aligned_img, M
-# Function that sends data to firebase
-def firebase_upload(Global):
-    databaseURL = "https://face-gps-track-default-rtdb.asia-southeast1.firebasedatabase.app/"
-    cred = credentials.Certificate('/home/binusaso/Desktop/AI_Kit_FaceReco/face-gps-track-firebase-adminsdk-fbsvc-9a6a2c59ff.json')
-    firebase_admin.initialize_app(cred, {
-        'databaseURL': databaseURL
-    })
-
-    ref = dbf.reference('/')
-    while not Global.is_exit:
-        if Global.detection != '':
-            id_ = Global.detection
-            # id_ = "pakPuji"
-            # print(id_)
-            x = datetime.datetime.now()
-            year = x.strftime("%Y")
-            month = x.strftime("%m")
-            day = x.strftime("%d")
-            hours = x.strftime("%H")
-            minutes = x.strftime("%M")
-            seconds = x.strftime("%S")
-            ms = x.strftime("%f")
-            x = random.uniform(106.664, 106.690)
-            y = random.uniform(-6.247, -6.270)
-            ref.child(id_).push({
-                'Location' : [round(x,3), round(y,3)],
-                "time": {
-                    "year": year,
-                    "month": month,
-                    "day": day,
-                    "hours": hours,
-                    "minutes": minutes,
-                    "seconds": seconds,
-                    "ms": ms
-                }
-            })
-            sleep(0.5)
-            Global.detection = ''
-
 # database related parameters
 top_k = 1
 field_name = "vector"
@@ -148,16 +271,25 @@ table_name = "face"
 # Path to the directory containing the sample dataset for indexing.
 input_path = "/home/binusaso/Desktop/AI_Kit_FaceReco/faces"
 
-
+# Connect to the database
+db = lancedb.connect(uri=uri)
+tbl = db.open_table(table_name)
+# Initialize the table
+if table_name not in db.table_names():
+    tbl = db.create_table(table_name, schema=FaceRecognitionSchema)
+else:
+    tbl = db.open_table(table_name)
+    schema_fields = [field.name for field in tbl.schema]
+    if schema_fields != list(FaceRecognitionSchema.model_fields.keys()):
+        raise RuntimeError(f"Table {table_name} has a different schema.")
 
 # cluster
 # training phase
-result_scaled, true_labels = clustering.scale_encodings_and_reduce()
-model, cluster_labels = clustering.train_hdbscan(result_scaled, true_labels)
+model, unique_labels = classifier.train_svc()
 # end of trainig phase
 
 # Specify the model name 
-# retinaface_mobilenet doesnot work properly
+# retinaface_mobilenet doesnot work properly maybe because the resulting landmarks is of a different format
 face_det_model_name = "scrfd_10g--640x640_quant_hailort_hailo8l_1"
 face_rec_model_name = "arcface_mobilefacenet--112x112_quant_hailort_hailo8l_1"
 
@@ -186,9 +318,11 @@ if __name__ == '__main__':
     Global = Manager().Namespace()
     Global.detection = ''
     Global.is_exit = False
-    p = []
-    p.append(threading.Thread(target=firebase_upload, args=(Global,)))
-    p[0].start()
+    window_length = 20
+
+    list_of_name = []
+    for x in range(window_length):
+        list_of_name.append("Unknown")
 
     logging.info(f"Start inference loop")
     try:
@@ -196,6 +330,7 @@ if __name__ == '__main__':
             with degirum_tools.Display("Camera") as view:
                 for result in face_det_model.predict_batch(frame_generator()):
                     if result.results:
+                        # print(result.results)
                         aligned_faces = []
                         for face in result.results:
                             landmarks = [landmark["landmark"] for landmark in face["landmarks"]]
@@ -207,18 +342,27 @@ if __name__ == '__main__':
                             embedding = face_embedding.results[0]["data"][0]  
 
                             #Clustering based identification
-                            cluster_label, str_ = clustering.classify_new_face(np.array(embedding), model, result_scaled)
-                            Cluster_identity = cluster_labels.get(cluster_label[0], 'Unknown')
+                            Classifier_identity, classifier_score = classifier.predict_svc(embedding,model, unique_labels)
                             print('-/-/' *20)
-                            print(f"ClusterProbability, classID: {round(str_[0],2), Cluster_identity}")
+                            print(f"classID: {Classifier_identity}")
                             
+                            #Distance based identification
+                            Reco_identity, Reco_score = identify_faces([embedding], tbl, field_name, metric_type, top_k)
+                            if Reco_identity == ['Unknown']:
+                                Reco_identity = ['Unknown']
+                                Reco_score = [0.0]
+                            print(f"FaceRecoProbability, classID: {Reco_score[0], Reco_identity[0]}")
+                            print('-/-/' *20)
+
                             # labels in the preview
-                            face["label"] = Cluster_identity # Assign the first label
-                            face["score"] = str_[0]  # Assign the first score
+                            face["label"] = Classifier_identity[0] + ', ' + Reco_identity[0]  # Assign the first label
+                            face["score"] = Reco_score[0]  # Assign the first score
                             
+                            # Store identity and score for logging
+                            data_list.append([Classifier_identity, classifier_score, Reco_identity[0], Reco_score[0]])
                             #labels flag
-                            if Cluster_identity != "Unknown":    
-                                Global.detection = Cluster_identity
+                            if Classifier_identity != "Unknown":    
+                                Global.detection = Classifier_identity
                             else:
                                 Global.detection = ''
 
@@ -230,3 +374,49 @@ if __name__ == '__main__':
     finally:
         Global.is_exit = True
     logging.info(f"Stopping")
+
+    # Save the data to an Excel file
+    data_array = np.array(data_list, dtype=object)
+    df = pd.DataFrame(
+        data_array, 
+        columns=[
+            'identity_classifier', 
+            'score_classifier', 
+            'identity_facereco', 
+            'score_facereco'
+            ]
+        )
+    
+    df['score_classifier'] = df['score_classifier'].astype(float)
+    df['score_facereco'] = df['score_facereco'].astype(float)
+    
+    df['identity_classifier'] = df['identity_classifier'].astype(str)
+    df['identity_facereco'] = df['identity_facereco'].astype(str)
+
+    file_name = "face_recognition_log.xlsx"
+    df.to_excel(file_name, index=False, engine='openpyxl', float_format="%.6f")
+    
+    # Load the workbook to modify it
+    wb = load_workbook(file_name)
+    ws = wb.active
+
+    # Find the last row of recorded data
+    last_row = ws.max_row
+
+    # Names to count
+    names = ['Kevdar', 'bryan', 'albert', 'Edmond', 'Unknown']
+
+    # Insert COUNTIF formulas for each name
+    for i, name in enumerate(names):
+        ws.cell(row=last_row + 2 + i, column=1, value=f'=COUNTIF(A2:A{last_row}, "{name}")')  # Count in identity_classifier
+        ws.cell(row=last_row + 2 + i, column=2, value=name)  # Name label
+        ws.cell(row=last_row + 2 + i, column=3, value=f'=COUNTIF(C2:C{last_row}, "{name}")')  # Count in identity_facereco
+    
+    # sum total of count
+    ws.cell(row=last_row + 2 + len(names), column=1, value=f'=SUM(A{last_row + 2}:A{last_row + 2 + len(names) - 1})')
+    ws.cell(row=last_row + 2 + len(names), column=2, value=f'Total')
+    ws.cell(row=last_row + 2 + len(names), column=3, value=f'=SUM(C{last_row + 2}:C{last_row + 2 + len(names) - 1})')
+    
+    # Save the updated file
+    wb.save(file_name)
+    print(f"Data successfully saved to {file_name}")
