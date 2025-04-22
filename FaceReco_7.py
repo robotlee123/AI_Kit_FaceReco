@@ -42,7 +42,7 @@ def identify_faces(
     field_name: str,               # Name of the vector column in the database
     metric_type: str,              # Metric type for distance calculation (e.g., "cosine", "euclidean")
     top_k: int,                    # Number of top results to fetch from the database
-    threshold: float = 0.62        # Distance threshold for assigning labels
+    threshold: float = 0.3        # Distance threshold for assigning labels
 ) -> List[str]:
     """
     Identifies faces by searching for the nearest embeddings in the database and assigning labels.

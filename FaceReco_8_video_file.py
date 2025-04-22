@@ -24,7 +24,7 @@ from time import sleep
 from multiprocessing import Manager
 import threading
 
-import ssl_classifier as classifier
+import classifier_ as classifier
 import pandas as pd
 from openpyxl import load_workbook
 import os
@@ -42,7 +42,7 @@ def identify_faces(
     field_name: str,               # Name of the vector column in the database
     metric_type: str,              # Metric type for distance calculation (e.g., "cosine", "euclidean")
     top_k: int,                    # Number of top results to fetch from the database
-    threshold: float = 0.62        # Distance threshold for assigning labels
+    threshold: float = 0.5        # Distance threshold for assigning labels
 ) -> List[str]:
     """
     Identifies faces by searching for the nearest embeddings in the database and assigning labels.
@@ -273,9 +273,9 @@ else:
     if schema_fields != list(FaceRecognitionSchema.model_fields.keys()):
         raise RuntimeError(f"Table {table_name} has a different schema.")
 
-# cluster
+# classifier
 # training phase
-model, unique_labels = classifier.train_rf()
+model, unique_labels = classifier.train_svc()
 # end of trainig phase
 
 # Specify the model name 
@@ -332,7 +332,7 @@ if __name__ == '__main__':
                             embedding = face_embedding.results[0]["data"][0]  
 
                            #Clustering based identification
-                            Classifier_identity, classifier_score = classifier.predict_svc(embedding,model, unique_labels)
+                            Classifier_identity, classifier_score = classifier.predict(embedding,model, unique_labels)
                             print('-/-/' *20)
                             print(f"classID: {Classifier_identity}")
                             
@@ -349,7 +349,7 @@ if __name__ == '__main__':
                             face["score"] = Reco_score[0]  # Assign the first score
                             
                             # Store identity and score for logging
-                            data_list.append([Classifier_identity, classifier_score, Reco_identity[0], Reco_score[0]])
+                            data_list.append([Classifier_identity[0], classifier_score[0], Reco_identity[0], Reco_score[0]])
                             #labels flag
                             if Classifier_identity != "Unknown":    
                                 Global.detection = Classifier_identity

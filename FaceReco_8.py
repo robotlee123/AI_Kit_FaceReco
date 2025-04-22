@@ -24,7 +24,7 @@ from time import sleep
 from multiprocessing import Manager
 import threading
 
-import ssl_classifier as classifier
+import classifier_ as classifier
 import pandas as pd
 from openpyxl import load_workbook
 import os
@@ -42,7 +42,7 @@ def identify_faces(
     field_name: str,               # Name of the vector column in the database
     metric_type: str,              # Metric type for distance calculation (e.g., "cosine", "euclidean")
     top_k: int,                    # Number of top results to fetch from the database
-    threshold: float = 0.62        # Distance threshold for assigning labels
+    threshold: float = 0.3        # Distance threshold for assigning labels
 ) -> List[str]:
     """
     Identifies faces by searching for the nearest embeddings in the database and assigning labels.
@@ -193,8 +193,7 @@ def frame_generator():
     
     
     config = picam2.create_video_configuration(
-        main={'format': 'RGB888',"size":(640,480)}, 
-        transform=Transform(hflip = True, vflip = False)
+        main={'format': 'RGB888',"size":(640,480)}
         )
     picam2.configure(config)
 
@@ -324,6 +323,7 @@ if __name__ == '__main__':
     for x in range(window_length):
         list_of_name.append("Unknown")
 
+    bboxes = []
     logging.info(f"Start inference loop")
     try:
         while not Global.is_exit:
@@ -332,8 +332,18 @@ if __name__ == '__main__':
                     if result.results:
                         # print(result.results)
                         aligned_faces = []
+                        bboxes = []
                         for face in result.results:
                             landmarks = [landmark["landmark"] for landmark in face["landmarks"]]
+
+                            x1, y1, x2, y2 = face["bbox"]  # [xtop, ytop, xbot, ybot]
+                            w = x2 - x1
+                            h = y2 - y1
+                            conf = 0.99  # or use your model's confidence if available
+
+                            print((x1, y1, w, h, conf))
+                            bboxes.append((x1, y1, w, h, conf))
+
                             aligned_face, _ = align_and_crop(result.image, landmarks)  # Align and crop face
                             aligned_faces.append(aligned_face)
 
@@ -342,7 +352,7 @@ if __name__ == '__main__':
                             embedding = face_embedding.results[0]["data"][0]  
 
                             #Clustering based identification
-                            Classifier_identity, classifier_score = classifier.predict_svc(embedding,model, unique_labels)
+                            Classifier_identity, classifier_score = classifier.predict(embedding,model, unique_labels)
                             print('-/-/' *20)
                             print(f"classID: {Classifier_identity}")
                             
@@ -359,7 +369,7 @@ if __name__ == '__main__':
                             face["score"] = Reco_score[0]  # Assign the first score
                             
                             # Store identity and score for logging
-                            data_list.append([Classifier_identity, classifier_score, Reco_identity[0], Reco_score[0]])
+                            data_list.append([Classifier_identity[0], classifier_score[0], Reco_identity[0], Reco_score[0]])
                             #labels flag
                             if Classifier_identity != "Unknown":    
                                 Global.detection = Classifier_identity

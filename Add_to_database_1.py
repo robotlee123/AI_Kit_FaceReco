@@ -224,7 +224,7 @@ uri = ".temp/face_database"# LOCATION OF DATABASE
 table_name = "face"
 
 # Path to the directory containing the sample dataset for indexing.
-input_path = "/home/binusaso/Desktop/AI_Kit_FaceReco/faces_clustering"
+input_path = "/home/binusaso/Desktop/AI_Kit_FaceReco/faces"
 
 # Connect to the database
 db = lancedb.connect(uri=uri)
@@ -239,7 +239,7 @@ else:
         raise RuntimeError(f"Table {table_name} has a different schema.")
 
 # Specify the model name 
-face_det_model_name = "scrfd_2.5g--640x640_quant_hailort_hailo8l_1"
+face_det_model_name = "scrfd_10g--640x640_quant_hailort_hailo8l_1"
 face_rec_model_name = "arcface_mobilefacenet--112x112_quant_hailort_hailo8l_1"
 
 # Specify the inference host address
